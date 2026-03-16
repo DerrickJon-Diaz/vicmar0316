@@ -1,6 +1,5 @@
-import React, { useState } from "react";
-import { base44 } from "@/api/base44Client";
-import { useQuery } from "@tanstack/react-query";
+import React, { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { createPageUrl } from "../utils";
 import { Button } from "@/components/ui/button";
@@ -15,6 +14,7 @@ import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import PanoramaViewer from "@/components/shared/PanoramaViewer";
 import { useScrollReveal } from "@/hooks/useScrollReveal";
+import { getPropertyByIdWithLivePrice, subscribeToPropertyPriceOverrides } from "@/lib/propertyPriceService";
 
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -45,6 +45,7 @@ function Reveal({ children, delay = 0, className = "" }) {
 export default function PropertyDetail() {
   const urlParams = new URLSearchParams(window.location.search);
   const propertyId = urlParams.get("id");
+  const queryClient = useQueryClient();
 
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [showGallery, setShowGallery] = useState(false);
@@ -54,12 +55,22 @@ export default function PropertyDetail() {
 
   const { data: property, isLoading } = useQuery({
     queryKey: ["property", propertyId],
-    queryFn: async () => {
-      const properties = await base44.entities.Property.filter({ id: propertyId });
-      return properties[0];
-    },
+    queryFn: async () => getPropertyByIdWithLivePrice(propertyId),
     enabled: !!propertyId,
   });
+
+  useEffect(() => {
+    const unsubscribe = subscribeToPropertyPriceOverrides(
+      () => {
+        queryClient.invalidateQueries({ queryKey: ["property", propertyId] });
+      },
+      (error) => {
+        console.error(error);
+      },
+    );
+
+    return unsubscribe;
+  }, [propertyId, queryClient]);
 
   if (isLoading) {
     return (

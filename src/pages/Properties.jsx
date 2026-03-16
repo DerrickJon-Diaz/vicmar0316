@@ -1,11 +1,11 @@
 import React, { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { createPageUrl } from "../utils";
-import { base44 } from "@/api/base44Client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Building, Building2, Home, ArrowRight } from "lucide-react";
 import { useScrollReveal } from "@/hooks/useScrollReveal";
+import { getPropertiesWithLivePrices, subscribeToPropertyPriceOverrides } from "@/lib/propertyPriceService";
 
 import duplexImg from '@/images/properties/Duplex Deluxe.png';
 import triplexImg from '@/images/properties/Triplex.png';
@@ -49,6 +49,8 @@ function Reveal({ children, delay = 0, className = "" }) {
 }
 
 export default function Properties() {
+  const queryClient = useQueryClient();
+
   useEffect(() => {
     const hash = window.location.hash.replace('#', '');
     if (hash) {
@@ -60,19 +62,49 @@ export default function Properties() {
 
   const { data: allProperties = [] } = useQuery({
     queryKey: ["properties-count"],
-    queryFn: () => base44.entities.Property.list(),
+    queryFn: () => getPropertiesWithLivePrices(),
   });
+
+  useEffect(() => {
+    const unsubscribe = subscribeToPropertyPriceOverrides(
+      () => {
+        queryClient.invalidateQueries({ queryKey: ["properties-count"] });
+      },
+      (error) => {
+        console.error(error);
+      },
+    );
+
+    return unsubscribe;
+  }, [queryClient]);
 
   const getTypeCount = (type) => allProperties.filter(p => p.property_type === type).length;
   const getTypePriceRange = (type) => {
     const props = allProperties.filter(p => p.property_type === type);
     if (props.length === 0) return null;
-    const prices = props.map(p => p.price).filter(Boolean);
-    if (prices.length === 0) return null;
-    const min = Math.min(...prices);
-    const max = Math.max(...prices);
+
+    const bounds = props
+      .map((property) => {
+        const minPrice = Number(property.minPrice ?? property.price);
+        const maxPrice = Number(property.maxPrice ?? property.price);
+
+        if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
+          return null;
+        }
+
+        return {
+          min: Math.min(minPrice, maxPrice),
+          max: Math.max(minPrice, maxPrice),
+        };
+      })
+      .filter(Boolean);
+
+    if (bounds.length === 0) return null;
+
+    const min = Math.min(...bounds.map((item) => item.min));
+    const max = Math.max(...bounds.map((item) => item.max));
     const format = (v) => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 0 }).format(v);
-    return min === max ? format(min) : `${format(min)} – ${format(max)}`;
+    return `${format(min)} – ${format(max)}`;
   };
 
   return (
@@ -142,7 +174,7 @@ export default function Properties() {
 
                     {priceRange && (
                       <div className="bg-[#16a34a]/5 rounded-xl p-4 border border-[#16a34a]/10">
-                        <p className="text-xs text-gray-500 mb-1 uppercase tracking-wide">Starting Price</p>
+                        <p className="text-xs text-gray-500 mb-1 uppercase tracking-wide">Price Range (Min - Max)</p>
                         <p className="text-2xl font-bold text-[#16a34a]">{priceRange}</p>
                       </div>
                     )}

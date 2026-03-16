@@ -57,6 +57,8 @@ import VicinityMap from './pages/VicinityMap';
 import ContactUs from './pages/ContactUs';
 import AdminLogin from './pages/AdminLogin';
 import AdminDashboard from './pages/AdminDashboard';
+import AdminSlots from './pages/AdminSlots';
+import AdminPropertyPricing from './pages/AdminPropertyPricing';
 import __Layout from './Layout.jsx';
 
 
@@ -71,6 +73,8 @@ export const PAGES = {
     "ContactUs": ContactUs,
     "AdminLogin": AdminLogin,
     "AdminDashboard": AdminDashboard,
+    "AdminSlots": AdminSlots,
+    "AdminPropertyPricing": AdminPropertyPricing,
 }
 
 export const pagesConfig = {

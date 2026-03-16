@@ -1,9 +1,18 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { createPageUrl } from "./utils";
-import { Menu, X, Phone, Mail, MapPin, Facebook, Instagram, Youtube, ChevronDown, HelpCircle, ChevronUp, ChevronDown as ChevronDownIcon } from "lucide-react";
+import { Menu, X, Phone, Mail, MapPin, Facebook, Instagram, Youtube, ChevronDown, HelpCircle, ChevronUp, MessageCircle, SendHorizontal } from "lucide-react";
 import vicmarLogo from "@/images/logos/transparent-vicmar-logo.png";
 import vicmarLogoFooter from "@/images/logos/vicmar-logo-footer.png";
+import {
+  appendBotMessage,
+  appendUserMessage,
+  createSupportSession,
+  endSupportSession,
+  getOrCreateActiveSupportSession,
+  requestLiveAgent,
+  subscribeToSupportSessions,
+} from "@/lib/supportChatService";
 
 const FAQ_ITEMS = [
   {
@@ -24,13 +33,33 @@ const FAQ_ITEMS = [
   },
 ];
 
+const BOT_FALLBACK_ANSWER = "Thanks for your question. I can help with payment options, amenities, purchase process, and fees. If you need more help, tap Request live agent.";
+
+function getBotReply(question) {
+  const normalizedQuestion = String(question ?? "").trim().toLowerCase();
+
+  if (!normalizedQuestion) {
+    return BOT_FALLBACK_ANSWER;
+  }
+
+  const matchedItem = FAQ_ITEMS.find((item) => {
+    const normalizedPrompt = item.question.toLowerCase();
+    return normalizedPrompt.includes(normalizedQuestion) || normalizedQuestion.includes(normalizedPrompt);
+  });
+
+  return matchedItem?.answer ?? BOT_FALLBACK_ANSWER;
+}
+
 export default function Layout({ children, currentPageName }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [faqOpen, setFaqOpen] = useState(false);
-  const [openFaqIdx, setOpenFaqIdx] = useState(null);
+  const [chatInput, setChatInput] = useState("");
+  const [activeChatId, setActiveChatId] = useState("");
+  const [chatSession, setChatSession] = useState(null);
   const faqPanelRef = useRef(null);
   const faqBtnRef = useRef(null);
+  const chatMessagesRef = useRef(null);
 
   useEffect(() => {
     const onScroll = () => setShowScrollTop(window.scrollY > 300);
@@ -51,7 +80,153 @@ export default function Layout({ children, currentPageName }) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [faqOpen]);
 
+  useEffect(() => {
+    let isMounted = true;
+
+    const initializeSession = async () => {
+      const session = await getOrCreateActiveSupportSession();
+      if (!isMounted) {
+        return;
+      }
+
+      setActiveChatId(session.id);
+      setChatSession(session);
+    };
+
+    initializeSession();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeChatId) {
+      return;
+    }
+
+    const unsubscribe = subscribeToSupportSessions((sessions) => {
+      const currentSession = sessions[0] ?? null;
+      setChatSession(currentSession);
+    }, undefined, { chatId: activeChatId });
+
+    return unsubscribe;
+  }, [activeChatId]);
+
+  useEffect(() => {
+    if (!activeChatId || chatSession !== null) {
+      return;
+    }
+
+    let isMounted = true;
+
+    const recoverDeletedSession = async () => {
+      const nextSession = await createSupportSession();
+      if (!isMounted) {
+        return;
+      }
+
+      setActiveChatId(nextSession.id);
+      setChatSession(nextSession);
+      setChatInput("");
+    };
+
+    recoverDeletedSession();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activeChatId, chatSession]);
+
+  useEffect(() => {
+    if (!chatMessagesRef.current) {
+      return;
+    }
+
+    chatMessagesRef.current.scrollTop = chatMessagesRef.current.scrollHeight;
+  }, [faqOpen, chatSession?.messages?.length]);
+
   const scrollToTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
+
+  const ensureActiveSession = async () => {
+    if (activeChatId) {
+      return activeChatId;
+    }
+
+    const session = await getOrCreateActiveSupportSession();
+    setActiveChatId(session.id);
+    setChatSession(session);
+    return session.id;
+  };
+
+  const handleSendQuestion = async (rawQuestion) => {
+    const question = String(rawQuestion ?? "").trim();
+    if (!question) {
+      return;
+    }
+
+    const sessionId = await ensureActiveSession();
+    if (!sessionId) {
+      return;
+    }
+
+    if (chatSession?.status === "closed") {
+      return;
+    }
+
+    appendUserMessage(sessionId, question);
+
+    if (chatSession?.status === "awaiting-agent" || chatSession?.status === "agent-connected") {
+      return;
+    }
+
+    const botReply = getBotReply(question);
+    window.setTimeout(() => {
+      appendBotMessage(sessionId, botReply);
+    }, 240);
+  };
+
+  const handleSubmitChatInput = async (e) => {
+    e.preventDefault();
+    const nextMessage = chatInput.trim();
+    if (!nextMessage) {
+      return;
+    }
+
+    await handleSendQuestion(nextMessage);
+    setChatInput("");
+  };
+
+  const handleRequestLiveAgent = async () => {
+    const sessionId = await ensureActiveSession();
+    if (!sessionId) {
+      return;
+    }
+
+    requestLiveAgent(sessionId);
+  };
+
+  const handleEndChat = async () => {
+    if (!activeChatId) {
+      return;
+    }
+
+    await endSupportSession(activeChatId);
+
+    const nextSession = await createSupportSession();
+    setActiveChatId(nextSession.id);
+    setChatSession(nextSession);
+    setChatInput("");
+  };
+
+  const handleStartNewChat = async () => {
+    const session = await createSupportSession();
+    setActiveChatId(session.id);
+    setChatSession(session);
+    setChatInput("");
+  };
+
+  const isChatClosed = chatSession?.status === "closed";
 
   const navLinks = [
     { name: "Home", page: "Home" },
@@ -454,6 +629,15 @@ export default function Layout({ children, currentPageName }) {
           overflow: hidden;
           transition: max-height 0.35s ease, opacity 0.3s ease;
         }
+
+        .chat-scrollbar::-webkit-scrollbar {
+          width: 7px;
+        }
+
+        .chat-scrollbar::-webkit-scrollbar-thumb {
+          background: #bbf7d0;
+          border-radius: 9999px;
+        }
       `}</style>
 
       {/* FAQ floating panel */}
@@ -464,14 +648,14 @@ export default function Layout({ children, currentPageName }) {
         >
           <div
             ref={faqPanelRef}
-            className="pointer-events-auto absolute bottom-28 right-6 w-[340px] sm:w-[400px] bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden"
+            className="pointer-events-auto absolute bottom-28 right-6 w-[340px] sm:w-[410px] bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden"
             style={{ animation: "faqPanelIn 0.3s cubic-bezier(0.34,1.56,0.64,1)" }}
           >
             {/* Panel header */}
             <div className="bg-[#15803d] px-5 py-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <HelpCircle className="w-5 h-5 text-[#86efac]" />
-                <span className="text-white font-bold text-base tracking-wide">FAQ</span>
+                <MessageCircle className="w-5 h-5 text-[#86efac]" />
+                <span className="text-white font-bold text-base tracking-wide">FAQ Chat</span>
               </div>
               <button
                 onClick={() => setFaqOpen(false)}
@@ -480,39 +664,115 @@ export default function Layout({ children, currentPageName }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {/* FAQ accordion */}
-            <div className="divide-y divide-gray-100 max-h-[420px] overflow-y-auto">
-              {FAQ_ITEMS.map((item, idx) => (
-                <div key={idx} className="px-5">
+
+            <div className="px-4 pt-3 pb-2 border-b border-gray-100">
+              <p className="text-xs text-gray-500 mb-2">Quick questions:</p>
+              <div className="flex flex-wrap gap-2">
+                {FAQ_ITEMS.map((item) => (
                   <button
-                    className="w-full text-left py-4 flex items-center justify-between gap-3 group"
-                    onClick={() => setOpenFaqIdx(openFaqIdx === idx ? null : idx)}
+                    key={item.question}
+                    type="button"
+                    onClick={() => handleSendQuestion(item.question)}
+                    disabled={isChatClosed}
+                    className="text-xs px-3 py-1.5 rounded-full border border-green-200 bg-green-50 text-[#15803d] hover:bg-green-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
-                    <span className="text-sm font-semibold text-[#16a34a] group-hover:text-[#16a34a] transition-colors leading-snug">
-                      {item.question}
-                    </span>
-                    <span
-                      className="flex-shrink-0 transition-transform duration-300"
-                      style={{ transform: openFaqIdx === idx ? "rotate(180deg)" : "rotate(0deg)" }}
-                    >
-                      <ChevronDownIcon className="w-4 h-4 text-[#16a34a]" />
-                    </span>
+                    {item.question}
                   </button>
-                  <div
-                    className="faq-item-answer"
-                    style={{
-                      maxHeight: openFaqIdx === idx ? "200px" : "0px",
-                      opacity: openFaqIdx === idx ? 1 : 0,
-                    }}
-                  >
-                    <p className="text-sm text-gray-600 leading-relaxed pb-4">{item.answer}</p>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-            {/* Footer hint */}
-            <div className="bg-gray-50 px-5 py-3 border-t border-gray-100">
-              <p className="text-xs text-gray-400 text-center">Still have questions? <Link to={createPageUrl("ContactUs")} onClick={() => setFaqOpen(false)} className="text-[#16a34a] font-semibold hover:underline">Contact us</Link></p>
+
+            <div ref={chatMessagesRef} className="chat-scrollbar max-h-[290px] min-h-[220px] overflow-y-auto px-4 py-3 space-y-2 bg-[#f8faf8]">
+              {(chatSession?.messages ?? []).map((message) => {
+                const isUser = message.sender === "user";
+                const isAdmin = message.sender === "admin";
+                const isSystem = message.sender === "system";
+
+                return (
+                  <div
+                    key={message.id}
+                    className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${
+                        isUser
+                          ? "bg-[#15803d] text-white"
+                          : isAdmin
+                            ? "bg-white border border-blue-100 text-slate-700"
+                            : isSystem
+                              ? "bg-amber-50 border border-amber-200 text-amber-700"
+                              : "bg-white border border-gray-100 text-gray-700"
+                      }`}
+                    >
+                      {isAdmin ? <p className="text-[10px] font-semibold text-blue-600 mb-1">Live agent</p> : null}
+                      <p>{message.text}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="px-4 py-3 border-t border-gray-100 bg-white space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-500">
+                  {chatSession?.status === "closed"
+                    ? "Chat ended"
+                    : chatSession?.status === "agent-connected"
+                    ? "Live agent connected"
+                    : chatSession?.status === "awaiting-agent"
+                      ? "Waiting for live agent"
+                      : "Chatting with FAQ assistant"}
+                </span>
+                <div className="flex items-center gap-2">
+                  {isChatClosed ? (
+                    <button
+                      type="button"
+                      onClick={handleStartNewChat}
+                      className="text-xs font-semibold px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                    >
+                      Start new chat
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleRequestLiveAgent}
+                        disabled={chatSession?.liveAgentRequested}
+                        className="text-xs font-semibold px-3 py-1.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 disabled:opacity-55 disabled:cursor-not-allowed"
+                      >
+                        {chatSession?.liveAgentRequested ? "Live agent requested" : "Request live agent"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleEndChat}
+                        className="text-xs font-semibold px-3 py-1.5 rounded-full border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                      >
+                        End chat
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={handleSubmitChatInput} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  disabled={isChatClosed}
+                  placeholder="Type your question"
+                  className="flex-1 rounded-xl border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#16a34a]/30 disabled:bg-slate-100 disabled:text-slate-400"
+                />
+                <button
+                  type="submit"
+                  disabled={isChatClosed}
+                  className="w-10 h-10 inline-flex items-center justify-center rounded-xl bg-[#16a34a] text-white hover:bg-[#15803d] transition-colors disabled:opacity-55 disabled:cursor-not-allowed"
+                >
+                  <SendHorizontal className="w-4 h-4" />
+                </button>
+              </form>
+
+              <p className="text-[11px] text-gray-400 text-center">Need direct help? <Link to={createPageUrl("ContactUs")} onClick={() => setFaqOpen(false)} className="text-[#16a34a] font-semibold hover:underline">Contact us</Link></p>
             </div>
           </div>
         </div>
@@ -538,8 +798,8 @@ export default function Layout({ children, currentPageName }) {
         {/* FAQ button */}
         <button
           ref={faqBtnRef}
-          onClick={() => { setFaqOpen((v) => !v); setOpenFaqIdx(null); }}
-          aria-label="Toggle FAQ"
+          onClick={() => { setFaqOpen((v) => !v); }}
+          aria-label="Toggle FAQ chat"
           className={`float-btn w-14 h-14 rounded-full flex items-center justify-center shadow-xl text-white ${
             faqOpen ? "bg-[#22c55e]" : "bg-[#16a34a]"
           }`}

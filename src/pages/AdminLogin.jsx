@@ -24,7 +24,7 @@ export default function AdminLogin() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
-      if (user) {
+      if (user && !user.isAnonymous) {
         navigate(createPageUrl("AdminDashboard"), { replace: true });
         return;
       }
@@ -52,12 +52,7 @@ export default function AdminLogin() {
   };
 
   const handleBack = () => {
-    if (window.history.length > 1) {
-      navigate(-1);
-      return;
-    }
-
-    navigate(createPageUrl("Home"));
+    navigate(createPageUrl("Home"), { replace: true });
   };
 
   if (isCheckingSession) {

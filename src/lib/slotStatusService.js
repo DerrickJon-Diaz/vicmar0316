@@ -27,6 +27,7 @@ export function subscribeToSlotStatuses(onChange, onError) {
           status: normalizeSlotStatus(data.status),
           lotNum: String(data.lotNum ?? "").trim(),
           lotArea: toNullableNumber(data.lotArea),
+          price: toNullableNumber(data.price),
           blockNum: String(data.blockNum ?? "").trim(),
           phase: String(data.phase ?? "").trim(),
           type: String(data.type ?? "").trim(),
@@ -54,6 +55,7 @@ export async function updateSlotStatus(slot, rawStatus, adminIdentifier) {
       status: normalizedStatus,
       lotNum: slot.lotNum,
       lotArea: slot.lotArea,
+      price: toNullableNumber(slot.price),
       blockNum: slot.blockNum,
       phase: slot.phase,
       type: slot.type,
@@ -75,6 +77,7 @@ export async function updateSlotDetails(slotId, details, adminIdentifier) {
     {
       lotNum: String(details.lotNum ?? "").trim(),
       lotArea: toNullableNumber(details.lotArea),
+      price: toNullableNumber(details.price),
       blockNum: String(details.blockNum ?? "").trim(),
       phase: String(details.phase ?? "").trim(),
       type: String(details.type ?? "").trim(),

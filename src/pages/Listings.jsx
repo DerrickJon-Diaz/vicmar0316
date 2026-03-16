@@ -1,12 +1,16 @@
-import React, { useState, useMemo } from "react";
-import { base44 } from "@/api/base44Client";
-import { useQuery } from "@tanstack/react-query";
+import React, { useState, useMemo, useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import PropertyCard from "../components/shared/PropertyCard";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Search, SlidersHorizontal, X, Grid3X3, List } from "lucide-react";
+import {
+  getPropertiesWithLivePrices,
+  getPropertyPriceRangeSettings,
+  subscribeToPropertyPriceOverrides,
+} from "@/lib/propertyPriceService";
 
 const typeLabels = {
   duplex: "Duplex",
@@ -16,22 +20,69 @@ const typeLabels = {
 
 export default function Listings() {
   const urlParams = new URLSearchParams(window.location.search);
+  const queryClient = useQueryClient();
 
   const [search, setSearch] = useState("");
   const [propertyType, setPropertyType] = useState(urlParams.get("type") || "all");
   const [status, setStatus] = useState(urlParams.get("status") || "all");
-  const [priceRange, setPriceRange] = useState([
-    parseInt(urlParams.get("minPrice")) || 500000,
-    parseInt(urlParams.get("maxPrice")) || 5000000
-  ]);
+  const [priceRange, setPriceRange] = useState([500000, 5000000]);
+  const [hasInitializedPriceRange, setHasInitializedPriceRange] = useState(false);
   const [sortBy, setSortBy] = useState("newest");
   const [showFilters, setShowFilters] = useState(false);
   const [viewMode, setViewMode] = useState("grid");
 
+  const { data: priceRangeSettings = { minPrice: 500000, maxPrice: 5000000 } } = useQuery({
+    queryKey: ["property-price-range-settings"],
+    queryFn: getPropertyPriceRangeSettings,
+  });
+
   const { data: properties = [], isLoading } = useQuery({
     queryKey: ["properties-all"],
-    queryFn: () => base44.entities.Property.list("-created_date"),
+    queryFn: () => getPropertiesWithLivePrices("-created_date"),
   });
+
+  useEffect(() => {
+    const unsubscribe = subscribeToPropertyPriceOverrides(
+      () => {
+        queryClient.invalidateQueries({ queryKey: ["properties-all"] });
+        queryClient.invalidateQueries({ queryKey: ["property-price-range-settings"] });
+      },
+      (error) => {
+        console.error(error);
+      },
+    );
+
+    return unsubscribe;
+  }, [queryClient]);
+
+  useEffect(() => {
+    if (hasInitializedPriceRange) {
+      return;
+    }
+
+    const parsedMin = Number(urlParams.get("minPrice"));
+    const parsedMax = Number(urlParams.get("maxPrice"));
+
+    const min = Number.isFinite(parsedMin) ? parsedMin : priceRangeSettings.minPrice;
+    const max = Number.isFinite(parsedMax) ? parsedMax : priceRangeSettings.maxPrice;
+
+    setPriceRange([min, Math.max(min, max)]);
+    setHasInitializedPriceRange(true);
+  }, [hasInitializedPriceRange, priceRangeSettings.maxPrice, priceRangeSettings.minPrice, urlParams]);
+
+  useEffect(() => {
+    setPriceRange((prev) => {
+      const nextMin = Math.max(priceRangeSettings.minPrice, prev[0]);
+      const nextMaxBase = Math.min(priceRangeSettings.maxPrice, prev[1]);
+      const nextMax = Math.max(nextMin, nextMaxBase);
+
+      if (nextMin === prev[0] && nextMax === prev[1]) {
+        return prev;
+      }
+
+      return [nextMin, nextMax];
+    });
+  }, [priceRangeSettings.maxPrice, priceRangeSettings.minPrice]);
 
   const filteredProperties = useMemo(() => {
     let filtered = [...properties];
@@ -60,7 +111,7 @@ export default function Listings() {
 
   const clearFilters = () => {
     setSearch(""); setPropertyType("all"); setStatus("all");
-    setPriceRange([500000, 5000000]); setSortBy("newest");
+    setPriceRange([priceRangeSettings.minPrice, priceRangeSettings.maxPrice]); setSortBy("newest");
   };
 
   return (
@@ -143,7 +194,13 @@ export default function Listings() {
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Price Range: {formatPrice(priceRange[0])} – {formatPrice(priceRange[1])}
                 </label>
-                <Slider value={priceRange} onValueChange={setPriceRange} min={500000} max={5000000} step={100000} />
+                <Slider
+                  value={priceRange}
+                  onValueChange={setPriceRange}
+                  min={priceRangeSettings.minPrice}
+                  max={priceRangeSettings.maxPrice}
+                  step={100000}
+                />
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Status</label>

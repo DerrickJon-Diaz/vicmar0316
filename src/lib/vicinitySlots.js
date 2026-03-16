@@ -9,6 +9,15 @@ const UNIT_CONFIG = [
   { sourceKey: "", unitKey: "" },
 ];
 
+function toNullableNumber(value) {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+
+  const parsedValue = Number(value);
+  return Number.isFinite(parsedValue) ? parsedValue : null;
+}
+
 export function getAllVicinityProperties() {
   const properties = [];
 
@@ -62,6 +71,9 @@ export function buildVicinitySlots(properties) {
       unitKey: unitEntry.unitKey,
       lotNum: String(unitEntry.data?.lotNum ?? "").trim(),
       lotArea: unitEntry.data?.lotArea ?? null,
+      price: toNullableNumber(
+        unitEntry.data?.price ?? unitEntry.data?.unitPrice ?? property.info?.price,
+      ),
       blockNum: String(property.info?.blockNum ?? "").trim(),
       phase: String(property.info?.phase ?? "").trim(),
       type: String(property.info?.type ?? "").trim(),

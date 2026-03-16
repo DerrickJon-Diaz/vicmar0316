@@ -12,7 +12,7 @@ const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 const MainPage = mainPageKey ? Pages[mainPageKey] : <></>;
 
-const ADMIN_PAGES = new Set(["AdminLogin", "AdminDashboard"]);
+const ADMIN_PAGES = new Set(["AdminLogin", "AdminDashboard", "AdminSlots", "AdminPropertyPricing"]);
 
 const LayoutWrapper = ({ children, currentPageName }) => {
   if (!Layout || ADMIN_PAGES.has(currentPageName)) {

@@ -1,135 +1,60 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { AlertCircle, ChevronLeft, ChevronRight, Filter, Home, LogOut, MapPin, Pencil, Search, Shield } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import baseMapImg from "@/images/properties_map/baseMap2.jpg";
+import { Link } from "react-router-dom";
+import { onAuthStateChanged } from "firebase/auth";
+import { AlertCircle, ArrowRight, Home, MapPinned, MessageCircle, PhilippinePeso, SendHorizontal } from "lucide-react";
+import AdminLayout from "@/components/AdminLayout";
 import { auth } from "@/lib/firebase";
-import { subscribeToSlotStatuses, updateSlotDetails, updateSlotStatus } from "@/lib/slotStatusService";
-import { SLOT_STATUS_OPTIONS, getSlotStatusMeta, normalizeSlotStatus } from "@/lib/slotStatus";
+import { subscribeToSlotStatuses } from "@/lib/slotStatusService";
 import { buildVicinitySlots, getAllVicinityProperties } from "@/lib/vicinitySlots";
-import { createPageUrl } from "../utils";
+import { normalizeSlotStatus } from "@/lib/slotStatus";
+import { createPageUrl } from "@/utils";
+import {
+  appendAdminMessage,
+  endSupportSession,
+  setConversationStatus,
+  subscribeToSupportSessions,
+} from "@/lib/supportChatService";
 
-const MAP_NATURAL_WIDTH = 1404;
-const MAP_NATURAL_HEIGHT = 908;
-const TABLE_PAGE_SIZE = 15;
-const EMPTY_EDIT_FORM = {
-  lotNum: "",
-  lotArea: "",
-  blockNum: "",
-  phase: "",
-  type: "",
-};
+const ADMIN_AGENT_NAME_KEY = "vicmar_admin_agent_name";
 
-function extractLotSortValue(lotNum) {
-  const match = String(lotNum ?? "").match(/\d+/);
-  return match ? Number(match[0]) : Number.POSITIVE_INFINITY;
-}
-
-function parseCoords(coordsStr) {
-  if (!coordsStr) {
-    return [];
+function formatPhp(value) {
+  if (!Number.isFinite(value)) {
+    return "-";
   }
 
-  const nums = String(coordsStr)
-    .split(",")
-    .map((value) => Number(value.trim()))
-    .filter((value) => !Number.isNaN(value));
-
-  const points = [];
-  for (let index = 0; index < nums.length; index += 2) {
-    if (nums[index + 1] === undefined) {
-      break;
-    }
-
-    points.push({ x: nums[index], y: nums[index + 1] });
-  }
-
-  return points;
-}
-
-function pointsToSvg(points) {
-  return points.map((point) => `${point.x},${point.y}`).join(" ");
-}
-
-function hexToRgba(hexColor, opacity) {
-  const clean = String(hexColor ?? "").replace("#", "").trim();
-  if (clean.length !== 6) {
-    return `rgba(107, 114, 128, ${opacity})`;
-  }
-
-  const red = Number.parseInt(clean.slice(0, 2), 16);
-  const green = Number.parseInt(clean.slice(2, 4), 16);
-  const blue = Number.parseInt(clean.slice(4, 6), 16);
-
-  return `rgba(${red}, ${green}, ${blue}, ${opacity})`;
-}
-
-function getAreaVisual(slots) {
-  if (!slots.length) {
-    return {
-      label: "No Slot Data",
-      fill: "rgba(107, 114, 128, 0.2)",
-      hoverFill: "rgba(107, 114, 128, 0.35)",
-      stroke: "#6b7280",
-    };
-  }
-
-  const statuses = [...new Set(slots.map((slot) => slot.currentStatus))];
-  if (statuses.length === 1) {
-    const statusMeta = getSlotStatusMeta(statuses[0]);
-    return {
-      label: statusMeta.label,
-      fill: hexToRgba(statusMeta.color, 0.28),
-      hoverFill: hexToRgba(statusMeta.color, 0.45),
-      stroke: statusMeta.color,
-    };
-  }
-
-  return {
-    label: "Mixed",
-    fill: "rgba(14, 165, 233, 0.28)",
-    hoverFill: "rgba(14, 165, 233, 0.45)",
-    stroke: "#0284c7",
-  };
+  return new Intl.NumberFormat("en-PH", {
+    style: "currency",
+    currency: "PHP",
+    maximumFractionDigits: 0,
+  }).format(value);
 }
 
 export default function AdminDashboard() {
-  const navigate = useNavigate();
-  const [adminUser, setAdminUser] = useState(null);
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [statusOverrides, setStatusOverrides] = useState({});
-  const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [savingSlotId, setSavingSlotId] = useState("");
   const [syncError, setSyncError] = useState("");
-  const [actionError, setActionError] = useState("");
-  const [selectedPropertyId, setSelectedPropertyId] = useState("");
-  const [hoveredPropertyId, setHoveredPropertyId] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [editingSlotId, setEditingSlotId] = useState("");
-  const [slotEditForm, setSlotEditForm] = useState(EMPTY_EDIT_FORM);
-  const [savingDetailSlotId, setSavingDetailSlotId] = useState("");
-  const editorTopRef = useRef(null);
+  const [isAdminSessionReady, setIsAdminSessionReady] = useState(false);
+  const [supportSessions, setSupportSessions] = useState([]);
+  const [activeSupportSessionId, setActiveSupportSessionId] = useState("");
+  const [adminReply, setAdminReply] = useState("");
+  const [adminAgentName, setAdminAgentName] = useState(() => {
+    const storedName = localStorage.getItem(ADMIN_AGENT_NAME_KEY);
+    return storedName ? storedName.trim() : "Admin";
+  });
+  const supportMessagesRef = useRef(null);
 
   const allProperties = useMemo(() => getAllVicinityProperties(), []);
   const allSlots = useMemo(() => buildVicinitySlots(allProperties), [allProperties]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setAdminUser(user);
-      setIsCheckingAuth(false);
-
-      if (!user) {
-        navigate(createPageUrl("AdminLogin"), { replace: true });
-      }
+      setIsAdminSessionReady(Boolean(user && !user.isAnonymous));
     });
 
     return unsubscribe;
-  }, [navigate]);
+  }, []);
 
   useEffect(() => {
-    if (!adminUser) {
+    if (!isAdminSessionReady) {
       return undefined;
     }
 
@@ -145,698 +70,478 @@ export default function AdminDashboard() {
     );
 
     return unsubscribe;
-  }, [adminUser]);
+  }, [isAdminSessionReady]);
+
+  useEffect(() => {
+    if (!isAdminSessionReady) {
+      return undefined;
+    }
+
+    const unsubscribe = subscribeToSupportSessions(
+      (nextSessions) => {
+        const queue = nextSessions.filter((session) => session.liveAgentRequested);
+        setSupportSessions(queue);
+
+        setActiveSupportSessionId((currentId) => {
+          if (currentId && queue.some((session) => session.id === currentId)) {
+            return currentId;
+          }
+
+          return queue[0]?.id ?? "";
+        });
+      },
+      (error) => {
+        console.error(error);
+        setSyncError("Unable to sync live agent chat right now.");
+      },
+      { allowAnonymous: false },
+    );
+
+    return unsubscribe;
+  }, [isAdminSessionReady]);
 
   const slotsWithStatus = useMemo(() => {
     return allSlots.map((slot) => {
       const override = statusOverrides[slot.slotId];
       const currentStatus = normalizeSlotStatus(override?.status ?? slot.defaultStatus);
-      const currentMeta = getSlotStatusMeta(currentStatus);
-      const effectiveLotArea = override?.lotArea ?? slot.lotArea;
+      const effectivePrice = override?.price ?? slot.price;
 
       return {
         ...slot,
-        lotNum: String(override?.lotNum ?? slot.lotNum ?? "").trim(),
-        lotArea: effectiveLotArea === "" || effectiveLotArea === undefined ? null : effectiveLotArea,
-        blockNum: String(override?.blockNum ?? slot.blockNum ?? "").trim(),
-        phase: String(override?.phase ?? slot.phase ?? "").trim(),
-        type: String(override?.type ?? slot.type ?? "").trim(),
         currentStatus,
-        currentMeta,
-        hasOverride: Boolean(override),
+        price: effectivePrice === "" || effectivePrice === undefined ? null : Number(effectivePrice),
       };
     });
   }, [allSlots, statusOverrides]);
 
-  const slotsByPropertyId = useMemo(() => {
-    const map = {};
-
-    slotsWithStatus.forEach((slot) => {
-      if (!map[slot.propertyId]) {
-        map[slot.propertyId] = [];
-      }
-
-      map[slot.propertyId].push(slot);
-    });
-
-    return map;
-  }, [slotsWithStatus]);
-
-  const selectedProperty = useMemo(() => {
-    return allProperties.find((property) => property.id === selectedPropertyId) ?? null;
-  }, [allProperties, selectedPropertyId]);
-
-  const selectedPropertySlots = useMemo(() => {
-    if (!selectedProperty) {
-      return [];
-    }
-
-    const propertySlots = slotsByPropertyId[selectedProperty.id] ?? [];
-
-    return [...propertySlots].sort((slotA, slotB) => {
-      const lotDifference = extractLotSortValue(slotA.lotNum) - extractLotSortValue(slotB.lotNum);
-      if (lotDifference !== 0) {
-        return lotDifference;
-      }
-
-      return String(slotA.lotNum).localeCompare(String(slotB.lotNum));
-    });
-  }, [selectedProperty, slotsByPropertyId]);
-
-  useEffect(() => {
-    if (!selectedPropertyId && allProperties.length > 0) {
-      setSelectedPropertyId(allProperties[0].id);
-    }
-  }, [allProperties, selectedPropertyId]);
-
-  useEffect(() => {
-    if (!editingSlotId) {
-      return;
-    }
-
-    const editedSlotStillVisible = slotsWithStatus.some((slot) => slot.slotId === editingSlotId);
-    if (!editedSlotStillVisible) {
-      setEditingSlotId("");
-      setSlotEditForm(EMPTY_EDIT_FORM);
-    }
-  }, [editingSlotId, slotsWithStatus]);
-
-  const statusSummary = useMemo(() => {
-    const summary = {
-      total: slotsWithStatus.length,
+  const summary = useMemo(() => {
+    const result = {
+      totalSlots: slotsWithStatus.length,
       available: 0,
       reserved: 0,
-      not_available: 0,
+      notAvailable: 0,
+      pricedSlots: 0,
+      avgPrice: 0,
+      minPrice: null,
+      maxPrice: null,
     };
 
+    let totalPrice = 0;
+
     slotsWithStatus.forEach((slot) => {
-      summary[slot.currentStatus] += 1;
+      if (slot.currentStatus === "available") {
+        result.available += 1;
+      } else if (slot.currentStatus === "reserved") {
+        result.reserved += 1;
+      } else {
+        result.notAvailable += 1;
+      }
+
+      if (Number.isFinite(slot.price)) {
+        result.pricedSlots += 1;
+        totalPrice += slot.price;
+
+        if (result.minPrice === null || slot.price < result.minPrice) {
+          result.minPrice = slot.price;
+        }
+
+        if (result.maxPrice === null || slot.price > result.maxPrice) {
+          result.maxPrice = slot.price;
+        }
+      }
     });
 
-    return summary;
+    if (result.pricedSlots > 0) {
+      result.avgPrice = Math.round(totalPrice / result.pricedSlots);
+    }
+
+    return result;
   }, [slotsWithStatus]);
 
-  const filteredSlots = useMemo(() => {
-    const normalizedSearch = searchTerm.trim().toLowerCase();
+  const supportSummary = useMemo(() => {
+    const result = {
+      totalRequests: supportSessions.length,
+      waiting: 0,
+      active: 0,
+      closed: 0,
+    };
 
-    const filtered = slotsWithStatus.filter((slot) => {
-      if (statusFilter !== "all" && slot.currentStatus !== statusFilter) {
-        return false;
+    supportSessions.forEach((session) => {
+      if (session.status === "awaiting-agent") {
+        result.waiting += 1;
+      } else if (session.status === "agent-connected") {
+        result.active += 1;
+      } else if (session.status === "closed") {
+        result.closed += 1;
       }
-
-      if (!normalizedSearch) {
-        return true;
-      }
-
-      const searchableText = [
-        slot.lotNum,
-        slot.blockNum,
-        slot.phase,
-        slot.type,
-        slot.unitKey ? `unit ${slot.unitKey}` : "single",
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      return searchableText.includes(normalizedSearch);
     });
 
-    return filtered.sort((slotA, slotB) => {
-      const lotDifference = extractLotSortValue(slotA.lotNum) - extractLotSortValue(slotB.lotNum);
-      if (lotDifference !== 0) {
-        return lotDifference;
-      }
+    return result;
+  }, [supportSessions]);
 
-      return String(slotA.lotNum).localeCompare(String(slotB.lotNum));
-    });
-  }, [slotsWithStatus, searchTerm, statusFilter]);
-
-  const totalPages = useMemo(() => {
-    return Math.max(1, Math.ceil(filteredSlots.length / TABLE_PAGE_SIZE));
-  }, [filteredSlots.length]);
-
-  const paginatedSlots = useMemo(() => {
-    const startIndex = (currentPage - 1) * TABLE_PAGE_SIZE;
-    const endIndex = startIndex + TABLE_PAGE_SIZE;
-    return filteredSlots.slice(startIndex, endIndex);
-  }, [currentPage, filteredSlots]);
+  const activeSupportSession = useMemo(
+    () => supportSessions.find((session) => session.id === activeSupportSessionId) ?? null,
+    [supportSessions, activeSupportSessionId],
+  );
 
   useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm, statusFilter]);
-
-  useEffect(() => {
-    if (currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [currentPage, totalPages]);
-
-  const handleStatusChange = async (slot, status) => {
-    setActionError("");
-    setSavingSlotId(slot.slotId);
-
-    try {
-      await updateSlotStatus(slot, status, adminUser?.email ?? "admin");
-    } catch (error) {
-      console.error(error);
-      setActionError(`Failed to update status for lot ${slot.lotNum}.`);
-    } finally {
-      setSavingSlotId("");
-    }
-  };
-
-  const startSlotEdit = (slot, { scrollToEditor = false } = {}) => {
-    setActionError("");
-    setEditingSlotId(slot.slotId);
-    setSlotEditForm({
-      lotNum: slot.lotNum ?? "",
-      lotArea: slot.lotArea === null || slot.lotArea === undefined ? "" : String(slot.lotArea),
-      blockNum: slot.blockNum ?? "",
-      phase: slot.phase ?? "",
-      type: slot.type ?? "",
-    });
-
-    if (scrollToEditor) {
-      window.requestAnimationFrame(() => {
-        editorTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    }
-  };
-
-  const cancelSlotEdit = () => {
-    setEditingSlotId("");
-    setSlotEditForm(EMPTY_EDIT_FORM);
-  };
-
-  const handleSlotEditField = (fieldName, value) => {
-    setSlotEditForm((prev) => ({
-      ...prev,
-      [fieldName]: value,
-    }));
-  };
-
-  const handleSlotDetailsSave = async (slot) => {
-    const trimmedLotNum = slotEditForm.lotNum.trim();
-    const trimmedLotArea = slotEditForm.lotArea.trim();
-
-    if (!trimmedLotNum) {
-      setActionError("Lot number is required before saving slot details.");
+    if (!supportMessagesRef.current) {
       return;
     }
 
-    if (trimmedLotArea) {
-      const parsedLotArea = Number(trimmedLotArea);
-      if (!Number.isFinite(parsedLotArea) || parsedLotArea < 0) {
-        setActionError("Lot area must be a valid non-negative number.");
-        return;
-      }
-    }
+    supportMessagesRef.current.scrollTop = supportMessagesRef.current.scrollHeight;
+  }, [activeSupportSessionId, activeSupportSession?.messages?.length]);
 
-    setActionError("");
-    setSavingDetailSlotId(slot.slotId);
+  useEffect(() => {
+    const normalizedName = adminAgentName.trim() || "Admin";
+    localStorage.setItem(ADMIN_AGENT_NAME_KEY, normalizedName);
+  }, [adminAgentName]);
 
-    try {
-      await updateSlotDetails(
-        slot.slotId,
-        {
-          lotNum: trimmedLotNum,
-          lotArea: trimmedLotArea === "" ? null : Number(trimmedLotArea),
-          blockNum: slotEditForm.blockNum.trim(),
-          phase: slotEditForm.phase.trim(),
-          type: slotEditForm.type.trim(),
-        },
-        adminUser?.email ?? "admin",
-      );
+  const adminDisplayName = useMemo(() => adminAgentName.trim() || "Admin", [adminAgentName]);
 
-      setEditingSlotId("");
-      setSlotEditForm(EMPTY_EDIT_FORM);
-    } catch (error) {
-      console.error(error);
-      setActionError(`Failed to update details for lot ${slot.lotNum}.`);
-    } finally {
-      setSavingDetailSlotId("");
-    }
+  const quickReplyTemplates = useMemo(() => {
+    return [
+      {
+        label: "Intro",
+        text: `Hello, I am ${adminDisplayName} from Vicmar Homes. How can I help you today?`,
+      },
+      {
+        label: "Ask Details",
+        text: "Thank you for contacting us. May I get your preferred property type and budget so I can assist you better?",
+      },
+      {
+        label: "Schedule Visit",
+        text: "We can schedule your site visit. Please share your preferred date and time.",
+      },
+      {
+        label: "Closing",
+        text: "Thank you for your time. If you need more help, just send us a message anytime.",
+      },
+    ];
+  }, [adminDisplayName]);
+
+  const handleUseQuickReply = (text) => {
+    setAdminReply(text);
   };
 
-  const handleLogout = async () => {
-    await signOut(auth);
-    navigate(createPageUrl("AdminLogin"), { replace: true });
+  const handleSendAdminReply = (event) => {
+    event.preventDefault();
+    const nextReply = adminReply.trim();
+    if (!nextReply || !activeSupportSessionId) {
+      return;
+    }
+
+    appendAdminMessage(activeSupportSessionId, nextReply, adminDisplayName);
+    setAdminReply("");
   };
 
-  if (isCheckingAuth) {
-    return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center gap-4 px-4">
-        <div className="w-10 h-10 border-4 border-green-900 border-t-emerald-400 rounded-full animate-spin" />
-        <p className="text-sm text-slate-400 font-medium tracking-wide">Loading dashboard…</p>
-      </div>
-    );
-  }
+  const handleConnectToLiveChat = () => {
+    if (!activeSupportSessionId) {
+      return;
+    }
+
+    setConversationStatus(activeSupportSessionId, "agent-connected");
+  };
+
+  const handleCloseConversation = async () => {
+    if (!activeSupportSessionId) {
+      return;
+    }
+
+    await endSupportSession(activeSupportSessionId);
+  };
+
+  const getSessionStatusClassName = (status) => {
+    if (status === "awaiting-agent") {
+      return "bg-amber-100 text-amber-700";
+    }
+
+    if (status === "agent-connected") {
+      return "bg-emerald-100 text-emerald-700";
+    }
+
+    if (status === "closed") {
+      return "bg-slate-200 text-slate-700";
+    }
+
+    return "bg-slate-100 text-slate-600";
+  };
+
+  const getSessionStatusLabel = (status) => {
+    if (status === "awaiting-agent") {
+      return "Waiting";
+    }
+
+    if (status === "agent-connected") {
+      return "Live";
+    }
+
+    if (status === "closed") {
+      return "Closed";
+    }
+
+    return "Bot";
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      {/* Top navigation bar */}
-      <header className="bg-gradient-to-r from-[#0f4c28] to-[#15803d] shadow-lg">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            <div className="flex items-center gap-3">
-              <div className="flex items-center justify-center w-8 h-8 bg-white/10 rounded-lg">
-                <Shield className="w-4 h-4 text-white" />
-              </div>
-              <div>
-                <p className="text-xs text-green-200 font-medium tracking-widest uppercase">Admin Panel</p>
-                <p className="text-white font-bold text-sm leading-tight">Vicinity Slot Dashboard</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="hidden sm:flex items-center gap-2 bg-white/10 border border-white/20 rounded-lg px-3 py-1.5">
-                <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="text-xs text-green-100 font-medium">{adminUser?.email}</span>
-              </div>
-              <button
-                onClick={handleLogout}
-                className="flex items-center gap-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-medium rounded-lg px-3 py-1.5 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
-              </button>
-            </div>
+    <AdminLayout
+      currentPageName="AdminDashboard"
+      title="Admin Overview"
+      subtitle="Quick summary and shortcuts to slot and property pricing pages"
+    >
+      <div className="space-y-6">
+        {syncError ? (
+          <div className="flex items-start gap-2.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl p-3.5">
+            <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+            <span>{syncError}</span>
           </div>
-        </div>
-      </header>
+        ) : null}
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-        {/* Stats row */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center gap-4">
-            <div className="flex-shrink-0 w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center">
-              <Home className="w-5 h-5 text-slate-500" />
+        <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-7 gap-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <p className="text-xs text-slate-400 uppercase tracking-wider font-semibold">Total Slots</p>
+            <p className="text-3xl font-bold text-slate-800 mt-1">{summary.totalSlots}</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-emerald-100 shadow-sm p-5">
+            <p className="text-xs text-emerald-600 uppercase tracking-wider font-semibold">Available</p>
+            <p className="text-3xl font-bold text-emerald-600 mt-1">{summary.available}</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-amber-100 shadow-sm p-5">
+            <p className="text-xs text-amber-600 uppercase tracking-wider font-semibold">Reserved</p>
+            <p className="text-3xl font-bold text-amber-600 mt-1">{summary.reserved}</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-rose-100 shadow-sm p-5">
+            <p className="text-xs text-rose-600 uppercase tracking-wider font-semibold">Not Available</p>
+            <p className="text-3xl font-bold text-rose-600 mt-1">{summary.notAvailable}</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-sky-100 shadow-sm p-5">
+            <p className="text-xs text-sky-600 uppercase tracking-wider font-semibold">Average Slot Price</p>
+            <p className="text-xl font-bold text-sky-700 mt-2">{formatPhp(summary.avgPrice)}</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-emerald-100 shadow-sm p-5">
+            <p className="text-xs text-emerald-600 uppercase tracking-wider font-semibold">Min Slot Price</p>
+            <p className="text-xl font-bold text-emerald-700 mt-2">{summary.minPrice === null ? "-" : formatPhp(summary.minPrice)}</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-indigo-100 shadow-sm p-5">
+            <p className="text-xs text-indigo-600 uppercase tracking-wider font-semibold">Max Slot Price</p>
+            <p className="text-xl font-bold text-indigo-700 mt-2">{summary.maxPrice === null ? "-" : formatPhp(summary.maxPrice)}</p>
+          </div>
+        </section>
+
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Link
+            to={createPageUrl("AdminSlots")}
+            className="group bg-white rounded-2xl border border-slate-200 shadow-sm p-5 hover:border-[#15803d]/40 transition-colors"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#15803d]/10 text-[#15803d]">
+                  <MapPinned className="w-5 h-5" />
+                </div>
+                <h2 className="text-lg font-bold text-slate-800 mt-3">Slot Management</h2>
+                <p className="text-sm text-slate-500 mt-1">
+                  Update slot availability, edit lot details, and adjust per-slot pricing.
+                </p>
+              </div>
+              <ArrowRight className="w-5 h-5 text-slate-300 group-hover:text-[#15803d] transition-colors" />
+            </div>
+          </Link>
+
+          <Link
+            to={createPageUrl("AdminPropertyPricing")}
+            className="group bg-white rounded-2xl border border-slate-200 shadow-sm p-5 hover:border-[#15803d]/40 transition-colors"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#15803d]/10 text-[#15803d]">
+                  <PhilippinePeso className="w-5 h-5" />
+                </div>
+                <h2 className="text-lg font-bold text-slate-800 mt-3">Properties Pricing</h2>
+                <p className="text-sm text-slate-500 mt-1">
+                  Change unit prices used by the public Properties, Listings, and details pages.
+                </p>
+              </div>
+              <ArrowRight className="w-5 h-5 text-slate-300 group-hover:text-[#15803d] transition-colors" />
+            </div>
+          </Link>
+        </section>
+
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-start gap-3">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-slate-100 text-slate-500">
+              <Home className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs text-slate-400 font-medium uppercase tracking-wider">Total Slots</p>
-              <p className="text-2xl font-bold text-slate-800 mt-0.5">{statusSummary.total}</p>
+              <h3 className="text-base font-bold text-slate-800">Admin Workflow</h3>
+              <p className="text-sm text-slate-500 mt-1">
+                Use Slot Management for map-based availability and per-lot pricing, then use Properties Pricing for unit model prices.
+              </p>
             </div>
           </div>
-          {SLOT_STATUS_OPTIONS.map((option) => (
-            <div key={option.value} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center gap-4" style={{ borderLeftWidth: "4px", borderLeftColor: option.color }}>
-              <div>
-                <p className="text-xs text-slate-400 font-medium uppercase tracking-wider">{option.label}</p>
-                <p className="text-2xl font-bold mt-0.5" style={{ color: option.color }}>
-                  {statusSummary[option.value]}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
+        </section>
 
-        <div ref={editorTopRef} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="border-b border-slate-100 px-6 py-4 bg-gradient-to-r from-slate-50 to-white">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <MapPin className="w-4 h-4 text-[#15803d]" />
-                  <p className="text-xs font-bold uppercase tracking-widest text-[#15803d]">Interactive Editor</p>
-                </div>
-                <h2 className="text-lg font-bold text-slate-800">Select Slot Availability on Vicinity Map</h2>
-                <p className="text-sm text-slate-400 mt-0.5">
-                  Click any slot area on the map, then choose availability for each lot in that area.
-                </p>
-              </div>
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-800">Live Agent Requests</h3>
+              <p className="text-sm text-slate-500 mt-1">
+                Reply to users who requested live chat from the FAQ chatbot.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                Total {supportSummary.totalRequests}
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-700 font-semibold">
+                Waiting {supportSummary.waiting}
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
+                Live {supportSummary.active}
+              </span>
             </div>
           </div>
 
-          <div className="p-5">
-
-          {syncError ? (
-            <div className="mb-4 flex items-start gap-2.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl p-3.5">
-              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-              <span>{syncError}</span>
-            </div>
-          ) : null}
-
-          {actionError ? (
-            <div className="mb-4 flex items-start gap-2.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl p-3.5">
-              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-              <span>{actionError}</span>
-            </div>
-          ) : null}
-
-          <div className="grid lg:grid-cols-[1.6fr_1fr] gap-4">
-            <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 shadow-sm">
-              <div className="relative">
-                <img src={baseMapImg} alt="Vicinity admin map" className="w-full h-auto block" draggable={false} />
-                <svg
-                  className="absolute inset-0 w-full h-full"
-                  viewBox={`0 0 ${MAP_NATURAL_WIDTH} ${MAP_NATURAL_HEIGHT}`}
-                  preserveAspectRatio="xMidYMid meet"
-                >
-                  {allProperties.map((property) => {
-                    const points = parseCoords(property.coords);
-                    if (!points.length) {
-                      return null;
-                    }
-
-                    const propertySlots = slotsByPropertyId[property.id] ?? [];
-                    const areaVisual = getAreaVisual(propertySlots);
-                    const isSelected = selectedPropertyId === property.id;
-                    const isHovered = hoveredPropertyId === property.id;
-
-                    return (
-                      <polygon
-                        key={property.id}
-                        points={pointsToSvg(points)}
-                        fill={isSelected || isHovered ? areaVisual.hoverFill : areaVisual.fill}
-                        stroke={isSelected ? "#111827" : areaVisual.stroke}
-                        strokeWidth={isSelected ? 2.5 : 1.2}
-                        style={{
-                          cursor: "pointer",
-                          transition: "fill 0.15s ease, stroke-width 0.15s ease",
-                        }}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setSelectedPropertyId(property.id);
-                        }}
-                        onMouseEnter={() => setHoveredPropertyId(property.id)}
-                        onMouseLeave={() => setHoveredPropertyId("")}
-                      />
-                    );
-                  })}
-                </svg>
-              </div>
-
-              <div className="px-4 py-2.5 border-t border-slate-100 bg-white flex flex-wrap gap-x-5 gap-y-1.5">
-                {SLOT_STATUS_OPTIONS.map((option) => (
-                  <div key={option.value} className="flex items-center gap-1.5">
-                    <span className={`w-2.5 h-2.5 rounded-full ${option.dotClass}`} />
-                    <span className="text-xs text-slate-500 font-medium">{option.label}</span>
-                  </div>
-                ))}
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
-                  <span className="text-xs text-slate-500 font-medium">Mixed Area</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shadow-sm">
-              {selectedProperty ? (
-                <>
-                  <div className="flex items-start gap-3 bg-gradient-to-r from-[#0f4c28]/5 to-[#15803d]/5 border-b border-slate-200 px-4 py-3">
-                    <div className="flex-shrink-0 w-8 h-8 bg-[#15803d]/10 rounded-lg flex items-center justify-center mt-0.5">
-                      <MapPin className="w-4 h-4 text-[#15803d]" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold uppercase tracking-widest text-[#15803d]">Selected Area</p>
-                      <h3 className="text-sm font-bold text-slate-800 mt-0.5">{selectedProperty.info?.type ?? "Property"}</h3>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Block {selectedProperty.info?.blockNum} · {selectedProperty.info?.phase}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 p-3 overflow-y-auto max-h-[460px]">
-                    {selectedPropertySlots.map((slot) => (
-                      <div key={slot.slotId} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:border-slate-300 transition-colors">
-                        <div className="flex items-center justify-between gap-2 mb-2.5">
-                          <div>
-                            <p className="text-sm font-bold text-slate-800">
-                              {slot.unitKey ? `Unit ${slot.unitKey} · ` : ""}
-                              Lot {slot.lotNum}
-                            </p>
-                            <p className="text-xs text-slate-400 mt-0.5">{slot.lotArea ? `${slot.lotArea} sqm` : "Area N/A"}</p>
-                          </div>
-                          <span
-                            className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full`}
-                            style={{ backgroundColor: `${slot.currentMeta.color}18`, color: slot.currentMeta.color }}
-                          >
-                            <span className={`w-1.5 h-1.5 rounded-full ${slot.currentMeta.dotClass}`} />
-                            {slot.currentMeta.label}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={slot.currentStatus}
-                            onChange={(event) => handleStatusChange(slot, event.target.value)}
-                            disabled={savingSlotId === slot.slotId}
-                            className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
-                          >
-                            {SLOT_STATUS_OPTIONS.map((option) => (
-                              <option key={option.value} value={option.value}>
-                                {option.label}
-                              </option>
-                            ))}
-                          </select>
-
-                          <button
-                            type="button"
-                            className="flex items-center gap-1 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-medium text-xs rounded-lg px-2.5 py-1.5 transition-colors disabled:opacity-50"
-                            onClick={() => startSlotEdit(slot)}
-                            disabled={savingDetailSlotId === slot.slotId}
-                          >
-                            <Pencil className="w-3 h-3" />
-                            Edit
-                          </button>
-                        </div>
-
-                        {editingSlotId === slot.slotId ? (
-                          <div className="mt-3 rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
-                            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Edit Lot Details</p>
-                            <div className="grid grid-cols-2 gap-2">
-                              <label className="text-xs font-medium text-slate-500">
-                                Lot Number
-                                <input
-                                  value={slotEditForm.lotNum}
-                                  onChange={(event) => handleSlotEditField("lotNum", event.target.value)}
-                                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
-                                  placeholder="Lot number"
-                                />
-                              </label>
-                              <label className="text-xs font-medium text-slate-500">
-                                Lot Area (sqm)
-                                <input
-                                  value={slotEditForm.lotArea}
-                                  onChange={(event) => handleSlotEditField("lotArea", event.target.value)}
-                                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
-                                  placeholder="e.g. 66"
-                                />
-                              </label>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2">
-                              <label className="text-xs font-medium text-slate-500">
-                                Block
-                                <input
-                                  value={slotEditForm.blockNum}
-                                  onChange={(event) => handleSlotEditField("blockNum", event.target.value)}
-                                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
-                                  placeholder="Block"
-                                />
-                              </label>
-                              <label className="text-xs font-medium text-slate-500">
-                                Phase
-                                <input
-                                  value={slotEditForm.phase}
-                                  onChange={(event) => handleSlotEditField("phase", event.target.value)}
-                                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
-                                  placeholder="Phase"
-                                />
-                              </label>
-                            </div>
-
-                            <label className="text-xs font-medium text-slate-500 block">
-                              Property Type
-                              <input
-                                value={slotEditForm.type}
-                                onChange={(event) => handleSlotEditField("type", event.target.value)}
-                                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
-                                placeholder="Property type"
-                              />
-                            </label>
-
-                            <div className="flex items-center gap-2 pt-1">
-                              <button
-                                type="button"
-                                className="flex-1 bg-[#15803d] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg px-3 py-1.5 transition-colors disabled:opacity-50"
-                                onClick={() => handleSlotDetailsSave(slot)}
-                                disabled={savingDetailSlotId === slot.slotId}
-                              >
-                                {savingDetailSlotId === slot.slotId ? "Saving…" : "Save Details"}
-                              </button>
-                              <button
-                                type="button"
-                                className="border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-lg px-3 py-1.5 transition-colors disabled:opacity-50"
-                                onClick={cancelSlotEdit}
-                                disabled={savingDetailSlotId === slot.slotId}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </div>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-
-                  {!selectedPropertySlots.length ? (
-                    <p className="p-4 text-sm text-slate-400">No slots were found for this selected area.</p>
-                  ) : null}
-                </>
+          <div className="grid grid-cols-1 xl:grid-cols-[320px,1fr] gap-4">
+            <div className="border border-slate-200 rounded-xl p-2.5 bg-slate-50 max-h-[430px] overflow-y-auto space-y-2">
+              {supportSessions.length === 0 ? (
+                <p className="text-sm text-slate-500 p-2">No live-agent request yet.</p>
               ) : (
-                <div className="flex flex-col items-center justify-center gap-3 p-10 text-center">
-                  <MapPin className="w-8 h-8 text-slate-300" />
-                  <p className="text-sm text-slate-400">Select a slot area on the map to edit availability.</p>
-                </div>
+                supportSessions.map((session) => {
+                  const isSelected = session.id === activeSupportSessionId;
+                  const lastMessage = session.messages?.[session.messages.length - 1];
+
+                  return (
+                    <button
+                      key={session.id}
+                      type="button"
+                      onClick={() => setActiveSupportSessionId(session.id)}
+                      className={`w-full text-left rounded-xl border px-3 py-2.5 transition-colors ${
+                        isSelected
+                          ? "bg-white border-[#15803d]/50 shadow-sm"
+                          : "bg-white border-slate-200 hover:border-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-slate-700 truncate">{session.visitorLabel}</p>
+                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${getSessionStatusClassName(session.status)}`}>
+                          {getSessionStatusLabel(session.status)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1 line-clamp-2">{lastMessage?.text ?? "No messages yet."}</p>
+                    </button>
+                  );
+                })
               )}
             </div>
-          </div>
 
-          {/* Search & Filter toolbar */}
-          <div className="border-t border-slate-100 my-5" />
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative flex-1 min-w-[220px]">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                value={searchTerm}
-                onChange={(event) => setSearchTerm(event.target.value)}
-                placeholder="Search by lot, block, phase, or type…"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3 py-2.5 text-sm text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400 focus:bg-white"
-              />
-            </div>
-
-            <div className="relative min-w-[190px]">
-              <Filter className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <select
-                value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-8 py-2.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400 focus:bg-white appearance-none"
-              >
-                <option value="all">All Statuses</option>
-                {SLOT_STATUS_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="mt-4 overflow-x-auto border border-slate-200 rounded-xl shadow-sm">
-            <table className="min-w-full text-sm">
-              <thead>
-                <tr className="bg-gradient-to-r from-slate-700 to-slate-800 text-slate-200">
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Lot</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Area</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Unit</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Block</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Phase</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Type</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Status</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Source</th>
-                  <th className="text-left font-semibold px-4 py-3 text-xs uppercase tracking-wider">Edit</th>
-                </tr>
-              </thead>
-
-              <tbody className="divide-y divide-slate-100">
-                {paginatedSlots.map((slot, rowIndex) => (
-                  <tr
-                    key={slot.slotId}
-                    onClick={() => setSelectedPropertyId(slot.propertyId)}
-                    className={`transition-colors cursor-pointer ${
-                      selectedPropertyId === slot.propertyId
-                        ? "bg-green-50 border-l-4 border-l-[#15803d]"
-                        : rowIndex % 2 === 0 ? "bg-white hover:bg-slate-50" : "bg-slate-50/60 hover:bg-slate-100/60"
-                    }`}
-                  >
-                    <td className="px-4 py-3 text-slate-800 font-semibold">{slot.lotNum}</td>
-                    <td className="px-4 py-3 text-slate-500">{slot.lotArea ? `${slot.lotArea} m²` : "—"}</td>
-                    <td className="px-4 py-3 text-slate-500">{slot.unitKey ? `Unit ${slot.unitKey}` : "—"}</td>
-                    <td className="px-4 py-3 text-slate-500">{slot.blockNum || "—"}</td>
-                    <td className="px-4 py-3 text-slate-500">{slot.phase || "—"}</td>
-                    <td className="px-4 py-3 text-slate-500">{slot.type || "—"}</td>
-                    <td className="px-4 py-3">
-                      <select
-                        value={slot.currentStatus}
-                        onChange={(event) => handleStatusChange(slot, event.target.value)}
-                        disabled={savingSlotId === slot.slotId}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400 disabled:opacity-60"
-                      >
-                        {SLOT_STATUS_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-4 py-3">
-                      {slot.hasOverride ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-600">
-                          Admin
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">
-                          Default
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+              {activeSupportSession ? (
+                <>
+                  <div className="border-b border-slate-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-full bg-[#15803d]/10 text-[#15803d] inline-flex items-center justify-center">
+                        <MessageCircle className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-semibold text-slate-700">{activeSupportSession.visitorLabel}</p>
+                        <p className="text-xs text-slate-400">Session {activeSupportSession.id.slice(-8).toUpperCase()}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        className="flex items-center gap-1 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-medium text-xs rounded-lg px-2.5 py-1.5 transition-colors disabled:opacity-50"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setSelectedPropertyId(slot.propertyId);
-                          startSlotEdit(slot, { scrollToEditor: true });
-                        }}
-                        disabled={savingDetailSlotId === slot.slotId}
+                        onClick={handleConnectToLiveChat}
+                        disabled={activeSupportSession.status === "agent-connected"}
+                        className="text-xs font-semibold rounded-lg px-3 py-1.5 bg-[#15803d] text-white hover:bg-[#166534] disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <Pencil className="w-3 h-3" />
-                        Edit
+                        {activeSupportSession.status === "agent-connected" ? "Live Connected" : "Connect Live"}
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      <button
+                        type="button"
+                        onClick={handleCloseConversation}
+                        disabled={activeSupportSession.status === "closed"}
+                        className="text-xs font-semibold rounded-lg px-3 py-1.5 border border-slate-300 text-slate-600 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-            <p className="text-xs text-slate-400">
-              Showing <span className="font-semibold text-slate-600">{paginatedSlots.length}</span> of{" "}
-              <span className="font-semibold text-slate-600">{filteredSlots.length}</span> filtered slots
-              {filteredSlots.length < slotsWithStatus.length && (
-                <> (out of {slotsWithStatus.length} total)</>
+                  <div ref={supportMessagesRef} className="max-h-[290px] min-h-[230px] overflow-y-auto bg-slate-50 px-4 py-3 space-y-2.5">
+                    {(activeSupportSession.messages ?? []).map((message) => {
+                      const isAdmin = message.sender === "admin";
+                      const isUser = message.sender === "user";
+                      const bubbleClassName = isAdmin
+                        ? "bg-[#15803d] text-white"
+                        : isUser
+                          ? "bg-white text-slate-700 border border-slate-200"
+                          : "bg-amber-50 text-amber-700 border border-amber-200";
+
+                      return (
+                        <div key={message.id} className={`flex ${isAdmin ? "justify-end" : "justify-start"}`}>
+                          <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${bubbleClassName}`}>
+                            {isAdmin ? <p className="text-[10px] font-semibold text-emerald-100 mb-1">{message.adminName ?? "Admin"}</p> : null}
+                            <p>{message.text}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="border-t border-slate-200 p-3 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <label htmlFor="admin-agent-name" className="text-xs font-semibold text-slate-500 whitespace-nowrap">
+                        Agent name
+                      </label>
+                      <input
+                        id="admin-agent-name"
+                        type="text"
+                        value={adminAgentName}
+                        onChange={(event) => setAdminAgentName(event.target.value)}
+                        placeholder="Enter your name"
+                        className="w-full sm:w-[220px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803d]/20"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {quickReplyTemplates.map((template) => (
+                        <button
+                          key={template.label}
+                          type="button"
+                          onClick={() => handleUseQuickReply(template.text)}
+                          className="text-xs font-semibold px-2.5 py-1.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                        >
+                          {template.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form onSubmit={handleSendAdminReply} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={adminReply}
+                        onChange={(event) => setAdminReply(event.target.value)}
+                        placeholder="Type your reply to the user"
+                        className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803d]/20"
+                      />
+                      <button
+                        type="submit"
+                        className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#15803d] text-white hover:bg-[#166534]"
+                      >
+                        <SendHorizontal className="w-4 h-4" />
+                      </button>
+                    </form>
+                  </div>
+                </>
+              ) : (
+                <div className="h-full min-h-[320px] flex items-center justify-center px-4">
+                  <p className="text-sm text-slate-500 text-center">Select a live-agent request to view and reply.</p>
+                </div>
               )}
-              {" "}&mdash; Page <span className="font-semibold text-slate-600">{currentPage}</span> of{" "}
-              <span className="font-semibold text-slate-600">{totalPages}</span>
-            </p>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
-                className="flex items-center gap-1 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-lg px-3 py-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                Previous
-              </button>
-              <span className="flex items-center justify-center w-8 h-8 rounded-lg bg-[#15803d] text-white text-xs font-bold">
-                {currentPage}
-              </span>
-              <button
-                disabled={currentPage >= totalPages}
-                onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-                className="flex items-center gap-1 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-lg px-3 py-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                Next
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
             </div>
           </div>
-
-          </div>{/* end inner padding div */}
-        </div>
+        </section>
       </div>
-    </div>
+    </AdminLayout>
   );
 }
