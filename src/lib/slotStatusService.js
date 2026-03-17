@@ -78,6 +78,7 @@ export async function updateSlotDetails(slotId, details, adminIdentifier) {
       lotNum: String(details.lotNum ?? "").trim(),
       lotArea: toNullableNumber(details.lotArea),
       price: toNullableNumber(details.price),
+      unitKey: String(details.unitKey ?? "").trim(),
       blockNum: String(details.blockNum ?? "").trim(),
       phase: String(details.phase ?? "").trim(),
       type: String(details.type ?? "").trim(),

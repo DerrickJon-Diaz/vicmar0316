@@ -314,18 +314,6 @@ export default function AdminDashboard() {
             <p className="text-xs text-rose-600 uppercase tracking-wider font-semibold">Not Available</p>
             <p className="text-3xl font-bold text-rose-600 mt-1">{summary.notAvailable}</p>
           </div>
-          <div className="bg-white rounded-2xl border border-sky-100 shadow-sm p-5">
-            <p className="text-xs text-sky-600 uppercase tracking-wider font-semibold">Average Slot Price</p>
-            <p className="text-xl font-bold text-sky-700 mt-2">{formatPhp(summary.avgPrice)}</p>
-          </div>
-          <div className="bg-white rounded-2xl border border-emerald-100 shadow-sm p-5">
-            <p className="text-xs text-emerald-600 uppercase tracking-wider font-semibold">Min Slot Price</p>
-            <p className="text-xl font-bold text-emerald-700 mt-2">{summary.minPrice === null ? "-" : formatPhp(summary.minPrice)}</p>
-          </div>
-          <div className="bg-white rounded-2xl border border-indigo-100 shadow-sm p-5">
-            <p className="text-xs text-indigo-600 uppercase tracking-wider font-semibold">Max Slot Price</p>
-            <p className="text-xl font-bold text-indigo-700 mt-2">{summary.maxPrice === null ? "-" : formatPhp(summary.maxPrice)}</p>
-          </div>
         </section>
 
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">

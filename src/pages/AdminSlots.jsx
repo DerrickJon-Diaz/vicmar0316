@@ -14,6 +14,7 @@ const EMPTY_EDIT_FORM = {
   lotNum: "",
   lotArea: "",
   price: "",
+  unitKey: "",
   blockNum: "",
   phase: "",
   type: "",
@@ -152,6 +153,7 @@ export default function AdminSlots() {
         lotNum: String(override?.lotNum ?? slot.lotNum ?? "").trim(),
         lotArea: effectiveLotArea === "" || effectiveLotArea === undefined ? null : effectiveLotArea,
         price: effectivePrice === "" || effectivePrice === undefined ? null : effectivePrice,
+        unitKey: String(override?.unitKey ?? slot.unitKey ?? "").trim(),
         blockNum: String(override?.blockNum ?? slot.blockNum ?? "").trim(),
         phase: String(override?.phase ?? slot.phase ?? "").trim(),
         type: String(override?.type ?? slot.type ?? "").trim(),
@@ -312,6 +314,7 @@ export default function AdminSlots() {
       lotNum: slot.lotNum ?? "",
       lotArea: slot.lotArea === null || slot.lotArea === undefined ? "" : String(slot.lotArea),
       price: slot.price === null || slot.price === undefined ? "" : String(slot.price),
+      unitKey: slot.unitKey ?? "",
       blockNum: slot.blockNum ?? "",
       phase: slot.phase ?? "",
       type: slot.type ?? "",
@@ -376,6 +379,7 @@ export default function AdminSlots() {
           lotNum: trimmedLotNum,
           lotArea: trimmedLotArea === "" ? null : Number(trimmedLotArea),
           price: trimmedPrice === "" ? null : Number(trimmedPrice),
+          unitKey: slotEditForm.unitKey.trim(),
           blockNum: slotEditForm.blockNum.trim(),
           phase: slotEditForm.phase.trim(),
           type: slotEditForm.type.trim(),
@@ -766,7 +770,15 @@ export default function AdminSlots() {
               </label>
             </div>
 
-            <div className="grid sm:grid-cols-3 gap-3 mt-3">
+            <div className="grid sm:grid-cols-4 gap-3 mt-3">
+              <label className="text-xs font-medium text-slate-500">
+                Unit
+                <input
+                  value={slotEditForm.unitKey}
+                  onChange={(event) => handleSlotEditField("unitKey", event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-green-300 focus:border-green-400"
+                />
+              </label>
               <label className="text-xs font-medium text-slate-500">
                 Block
                 <input
